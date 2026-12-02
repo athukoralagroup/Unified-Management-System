@@ -8,6 +8,7 @@ import mongoSanitize from 'express-mongo-sanitize';
 import cron from 'node-cron'; 
 import { verifyToken, authorizeSection } from './middleware/auth.js'; 
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js'; 
+import { activityLogger } from './middleware/activityLogger.js';
 
 // --- Import the automated BM logic ---
 import { updateBMStockLogic } from './localsale/controllers/monthlyBalanceController.js'; 
@@ -66,6 +67,7 @@ import systemReportRouter from './system-report/routes/systemUpdateRoutes.js';
 import systemInvoiceRoute from './system-report/routes/systemInvoiceRoutes.js';
 import auditRoutes from './system-report/routes/auditRoutes.js';
 import backupRouter from './system-report/routes/backupRoutes.js';
+import activityLogRouter from './system-report/routes/activityLogRoutes.js';
 import { performNativeBackup } from './system-report/controllers/backupController.js';
 
 dotenv.config();
@@ -81,8 +83,10 @@ app.use(helmet({
 app.disable('x-powered-by');
 
 // CORS configuration: Whitelist specific origins instead of wildcard (*)
+const cleanOrigin = (url) => url ? url.trim().replace(/\/+$/, '') : '';
+
 const envOrigins = process.env.ALLOWED_ORIGINS 
-  ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim())
+  ? process.env.ALLOWED_ORIGINS.split(',').map(cleanOrigin)
   : [];
 
 const allowedOrigins = [
@@ -90,32 +94,38 @@ const allowedOrigins = [
   'http://127.0.0.1:5173',
   'http://localhost:3000',
   'https://unifiedmanagementsystemathukoralagroup.vercel.app',
-  process.env.CLIENT_URL,
-  process.env.FRONTEND_URL,
+  cleanOrigin(process.env.CLIENT_URL),
+  cleanOrigin(process.env.FRONTEND_URL),
   ...envOrigins
 ].filter(Boolean);
 
 const corsOptions = {
   origin: (origin, callback) => {
+    const normOrigin = origin ? origin.replace(/\/+$/, '') : origin;
     // Allow requests with no origin (like mobile apps, curl, or Postman) or matching whitelist
-    if (!origin || allowedOrigins.includes(origin)) {
+    if (!normOrigin || allowedOrigins.includes(normOrigin)) {
       callback(null, true);
     } else {
+      console.warn(`[CORS] Blocked request from unauthorized origin: ${normOrigin}`);
       callback(new Error('CORS policy: Access denied from this origin.'));
     }
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With']
 };
 
 app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Middleware 
 app.use(bodyParser.json());
 
 // Sanitize user-supplied data to prevent MongoDB Operator Injection
 app.use(mongoSanitize());
+
+// Global non-blocking Activity Logger for authenticated mutations
+app.use(activityLogger);
 
 // Connect to MongoDB
 mongoose.connect(process.env.MONGO_URL).then(() => {
@@ -210,6 +220,7 @@ app.use('/api/system-updates', systemReportRouter);
 app.use('/api/system-invoices', systemInvoiceRoute);
 app.use('/api/system-audit', auditRoutes);
 app.use('/api/backup', backupRouter);
+app.use('/api/activity-logs', activityLogRouter);
 
 // 404 handler for undefined routes
 app.use(notFoundHandler);
